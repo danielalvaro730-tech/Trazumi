@@ -1,0 +1,2032 @@
+--- a/.env.example
++++ b/.env.example
+@@ -3,6 +3,12 @@
+ # Users configure this via the Secrets panel in the AI Studio UI.
+ GEMINI_API_KEY="MY_GEMINI_API_KEY"
+ 
++# Real image generation/editing. Must support image output and image references.
++GEMINI_IMAGE_MODEL="gemini-3.1-flash-image"
++
++# Text/vision analysis only; never used to generate the final image.
++GEMINI_TEXT_MODEL="gemini-4-hydrogen"
++
+ # APP_URL: The URL where this applet is hosted.
+ # AI Studio automatically injects this at runtime with the Cloud Run service URL.
+ # Used for self-referential links, OAuth callbacks, and API endpoints.
+--- a/README.md
++++ b/README.md
+@@ -1,20 +1,85 @@
+-<div align="center">
+-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+-</div>
++# TRAZUMI — corrección de generación de imágenes
+ 
+-# Run and deploy your AI Studio app
++## Causa del problema
+ 
+-This contains everything you need to run your app locally.
++El Modo A original no utilizaba un generador de imágenes: `stylizePhotoToCharacter()` dibujaba la foto en Canvas y aplicaba suavizado, cuantización de color, detección de bordes y superposiciones. Conservaba la estructura fotográfica, por lo que cambiar el estilo podía cambiar los colores sin redibujar el sujeto. Si el procesamiento fallaba, devolvía una muestra del catálogo.
+ 
+-View your app in AI Studio: https://ai.studio/apps/0dcfa0bd-047e-4843-9b5c-e5bd869baf60
++El Modo B pedía a un modelo de texto que escribiera SVG. Las opciones de rasgos preservados del Modo A se guardaban, pero no llegaban a la generación.
+ 
+-## Run Locally
++## Cambios incluidos
+ 
+-**Prerequisites:**  Node.js
++- Modo A solicita `POST /api/stylize-photo` con la foto, el estilo, el parecido, el detalle y los rasgos seleccionados.
++- El servidor utiliza un modelo que admite imágenes de entrada y salida. Las instrucciones piden reconstruir formas, rostro, pelo, ropa y sombras en el estilo elegido.
++- Los diez estilos tienen instrucciones de dibujo diferenciadas. El parecido controla el reconocimiento del personaje, sin mezclar píxeles de la foto con el resultado.
++- Modo B solicita una imagen real en lugar de código SVG. Distingue la referencia de personaje de la referencia de escena.
++- Los clientes reciben `imageUrl` en formato raster PNG/JPEG/WebP. Las respuestas sin imagen y los errores se muestran como fallos; no se sustituyen por fotos del catálogo.
++- Los ajustes de parecido y detalle generan una nueva ilustración. Al completarse, se actualizan el personaje y su entrada de galería.
++- Si el almacenamiento del navegador falla, se muestra un aviso para que se descarguen las imágenes antes de cerrar o recargar.
+ 
++## Configuración
+ 
+-1. Install dependencies:
+-   `npm install`
+-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+-3. Run the app:
+-   `npm run dev`
++Se recomienda Node.js 24 LTS. No se incluye ninguna clave de API.
++
++1. Instala las dependencias con `npm install`.
++2. Copia `.env.example` a `.env` en la raíz del proyecto.
++3. Configura estas variables en el servidor:
++
++```dotenv
++GEMINI_API_KEY=tu_clave_de_gemini
++GEMINI_IMAGE_MODEL=gemini-3.1-flash-image
++GEMINI_TEXT_MODEL=gemini-4-hydrogen
++```
++
++La clave debe tener acceso al modelo de imágenes y la cuota necesaria. Las variables también se pueden definir directamente en el entorno de despliegue. En AI Studio, configura la clave en Settings > Secrets. No la pongas en variables `VITE_*` ni en código del navegador.
++
++`dotenv/config` carga `.env`; el README anterior indicaba `.env.local`, que el servidor no cargaba automáticamente. Si ya tenías la clave en `.env.local`, trasládala a `.env` o define `GEMINI_API_KEY` en el entorno del servidor.
++
++Inicia el entorno de desarrollo:
++
++```bash
++npm run dev
++```
++
++Para validar y ejecutar el proyecto compilado:
++
++```bash
++npm run lint
++npm test
++npm run build
++npm start
++```
++
++La aplicación necesita el servidor Node: los endpoints de generación no funcionan si se publica únicamente la carpeta estática `dist`. El frontend y el backend de este paquete deben actualizarse juntos, porque el resultado de Modo B pasa de `svg` a `imageUrl`.
++
++## Pruebas incluidas
++
++`npm test` ejecuta 20 pruebas con el cliente de IA y `fetch` simulados. Las pruebas pueden ejecutarse con Node.js 24 sin instalar las dependencias de la aplicación.
++
++Verifican el envío de la foto, el estilo y los ajustes; las referencias de personaje y escena; la petición de salida IMAGE; las diez direcciones artísticas; el rechazo de respuestas vacías, SVG y bloqueos; y la ausencia de sustituciones por imágenes de catálogo en la generación.
++
++También se ha comprobado la sintaxis de `server.ts`, `server/imageGeneration.ts` y `src/utils/imageStylizer.ts` mediante `node --check`.
++
++### Límites de la validación realizada
++
++- La instalación de dependencias quedó bloqueada por una respuesta HTTP 403 del registro de npm. No se ha ejecutado la comprobación completa de tipos ni la compilación de Vite en este entorno.
++- No se ha llamado a Gemini con una clave real. Las pruebas no certifican calidad visual, semejanza facial, latencia ni acceso al modelo en tu cuenta.
++- Las instrucciones de estilo guían al modelo; no garantizan que todas las imágenes tengan exactamente el mismo acabado.
++
++## Comprobación visual tras configurar la clave
++
++1. Sube la misma foto y genera tres imágenes nuevas: Manga B/N, Comedia TV y Anime cinematográfico.
++2. Comprueba que cambian el dibujo de las facciones, las formas del pelo, los contornos y las sombras, además de la paleta.
++3. Marca las opciones de rasgos, pose, expresión y vestuario que te interesen y vuelve a generar.
++4. Prueba un ajuste de parecido o detalle y comprueba que la nueva imagen también aparece en la galería.
++5. Crea una escena con el personaje guardado; si usas una foto de escena, comprueba que el personaje aporta la identidad y la foto aporta la composición.
++
++Las imágenes guardadas antes de la corrección siguen siendo resultados anteriores; para evaluar el cambio hay que generar imágenes nuevas. La galería sigue usando almacenamiento del navegador. Si aparece el aviso de guardado, exporta la imagen antes de cerrar o recargar.
++
++## Fuentes de la integración
++
++- [Gemini 3.1 Flash Image: entradas y salidas](https://aistudio.google.com/docs/models/gemini-3.1-flash-image).
++- [Gemini 4 Hydrogen: análisis de texto e imágenes](https://aistudio.google.com/docs/models/gemini-4-hydrogen).
++- [Referencia generateContent](https://aistudio.google.com/api-reference/generate-content).
++- [Configuración del SDK JavaScript](https://googleapis.github.io/js-genai/release_docs/interfaces/types.GenerateContentConfig.html).
++
++El proyecto original de AI Studio: https://ai.studio/apps/0dcfa0bd-047e-4843-9b5c-e5bd869baf60
+--- a/package.json
++++ b/package.json
+@@ -9,7 +9,8 @@
+     "build": "vite build",
+     "preview": "vite preview",
+     "clean": "rm -rf dist server.js",
+-    "lint": "tsc --noEmit"
++    "lint": "tsc --noEmit",
++    "test": "node --test tests/*.test.mjs"
+   },
+   "dependencies": {
+     "@google/genai": "^2.4.0",
+--- a/server.ts
++++ b/server.ts
+@@ -5,7 +5,14 @@
+ import http from 'node:http';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
++import { GoogleGenAI, Type } from '@google/genai';
++import {
++  buildPortraitPrompt,
++  buildScenePrompt,
++  DEFAULT_TEXT_MODEL,
++  generateRasterImage,
++  ImageGenerationError,
++} from './server/imageGeneration.ts';
+ 
+ const __filename = fileURLToPath(import.meta.url);
+ const __dirname = path.dirname(__filename);
+@@ -41,7 +48,7 @@
+   if (!source || typeof source !== 'string') return null;
+ 
+   const dataUrlMatch = source.match(
+-    /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
++    /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i
+   );
+   if (dataUrlMatch) {
+     const mimeType =
+@@ -60,7 +67,7 @@
+       if (!resp.ok) return null;
+       const contentType = resp.headers.get('content-type') || 'image/jpeg';
+       const mimeType = contentType.split(';')[0].trim().toLowerCase();
+-      if (!mimeType.startsWith('image/')) return null;
++      if (!/^image\/(?:png|jpeg|webp)$/.test(mimeType)) return null;
+       const buf = Buffer.from(await resp.arrayBuffer());
+       return { mimeType, data: buf.toString('base64') };
+     } finally {
+@@ -71,36 +78,10 @@
+   return null;
+ }
+ 
+-function sanitizeSvg(rawSvg: string, width: number, height: number): string {
+-  const match = rawSvg.match(/<svg[\s\S]*<\/svg>/i);
+-  let svg = match ? match[0] : rawSvg.trim();
+-  if (!svg.toLowerCase().startsWith('<svg')) {
+-    throw new Error('INVALID_SVG_OUTPUT');
+-  }
+-
+-  // Strip dangerous tags and inline event handlers
+-  svg = svg
+-    .replace(/<script[\s\S]*?<\/script>/gi, '')
+-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+-    .replace(/javascript:/gi, '')
+-    .replace(/<(?:image|use)[^>]+href\s*=\s*["']https?:[^"']*["'][^>]*\/?>/gi, '');
+-
+-  // Escape stray ampersands not part of valid XML entities
+-  svg = svg.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
+-
+-  // Ensure xmlns and viewBox are present on the root <svg>
+-  if (!/\bxmlns\s*=/.test(svg.slice(0, 300))) {
+-    svg = svg.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+-  }
+-  if (!/\bviewBox\s*=/.test(svg.slice(0, 300))) {
+-    svg = svg.replace(/^<svg/i, `<svg viewBox="0 0 ${width} ${height}"`);
+-  }
+-
+-  return svg;
+-}
+-
+ function handleApiError(res: Response, err: unknown) {
++  if (err instanceof ImageGenerationError) {
++    return res.status(err.status).json({ error: err.message, code: err.code });
++  }
+   const message = err instanceof Error ? err.message : String(err);
+   if (message === 'GEMINI_API_KEY_MISSING') {
+     return res.status(503).json({
+@@ -116,12 +97,27 @@
+       code: 'PERMISSION_DENIED',
+     });
+   }
+-  if (message.includes('400') || message.includes('API_KEY_INVALID')) {
++  if (message.includes('404') || message.includes('NOT_FOUND')) {
++    return res.status(502).json({
++      error: 'El modelo configurado no está disponible. Revisa GEMINI_IMAGE_MODEL y GEMINI_TEXT_MODEL en el servidor.',
++      code: 'MODEL_UNAVAILABLE',
++    });
++  }
++  if (message.includes('API_KEY_INVALID')) {
+     return res.status(400).json({
+       error:
+-        'La clave de API no es válida o la solicitud fue rechazada. Revisa Settings > Secrets.',
++        'La clave de API no es válida. Revisa Settings > Secrets.',
+       code: 'API_KEY_INVALID',
+     });
++  }
++  if (message.includes('400') || message.includes('INVALID_ARGUMENT')) {
++    return res.status(400).json({
++      error: 'El proveedor rechazó la solicitud. Comprueba el formato de la foto y que el modelo configurado admita esta operación.',
++      code: 'INVALID_REQUEST',
++    });
++  }
++  if (message === 'DISALLOWED_IMAGE_HOST') {
++    return res.status(400).json({ error: 'La imagen de referencia no tiene un origen permitido. Vuelve a subirla.', code: 'INVALID_IMAGE' });
+   }
+   if (message.includes('429') || message.includes('RESOURCE_EXHAUSTED')) {
+     return res.status(429).json({
+@@ -136,29 +132,6 @@
+     code: 'INTERNAL_ERROR',
+   });
+ }
+-
+-const STYLE_ART_DIRECTIONS: Record<string, string> = {
+-  anime:
+-    'Cinematic anime film aesthetic: rich atmospheric twilight gradients, luminous volumetric light shafts, glowing particles, clean dark-indigo outlines (#18122b), vibrant highlights, expressive anime silhouette.',
+-  comic:
+-    'Western ink comic book style: bold variable-width black ink outlines (#0b0b10), dramatic chiaroscuro heavy black shadow shapes, halftone/hatching depth, punchy amber/violet rim accents.',
+-  '3d':
+-    'Stylized 3D animation look: soft multi-stop radial gradients giving smooth sculpted volume, warm key light, cool ambient bounce light, rounded clean forms without harsh black outlines.',
+-  watercolor:
+-    'Illustrative dark watercolor aesthetic: layered translucent organic washes, soft feathered gradients, delicate indigo ink line accents, atmospheric misty depth.',
+-  cyberpunk:
+-    'Neon animation cyberpunk style: deep midnight background (#090a14), electric cyan (#22d3ee) and hot magenta (#f43f5e) glowing rim lights, neon reflections, sharp futuristic silhouettes.',
+-  concept:
+-    'Digital concept art illustration: painterly layered environment planes, dramatic focal lighting, rich atmospheric haze, dynamic scale and cinematic framing.',
+-  cel:
+-    'Vibrant Western cel-shaded adventure animation: crisp two-tone hard shadow shapes, bold silhouettes, vivid saturated sky and hero colors.',
+-  action:
+-    'Dynamic high-energy action anime: bold angular ink strokes, intense diagonal speed lines, glowing energy aura bursts, high-contrast lighting.',
+-  manga:
+-    'Classic black-and-white monochrome manga: stark white, ink black (#0d0e14), crisp screen-tone SVG <pattern> dot grids for shadows, expressive manga speed lines and ink hatching.',
+-  flat:
+-    'TV comedy flat-color cartoon: clean uniform medium black outlines, bold flat bright solid fills without soft gradients, playful geometric shapes and expressive cartoon silhouette.',
+-};
+ 
+ async function startServer() {
+   const app = express();
+@@ -193,6 +166,35 @@
+     }
+   });
+ 
++  // Redraw the actual reference with an image-generating model, never a color filter.
++  app.post('/api/stylize-photo', async (req: Request, res: Response) => {
++    try {
++      const { photoUrl, styleId, likenessLevel, detailLevel, preservedTraits } = req.body ?? {};
++      if (typeof photoUrl !== 'string' || !photoUrl.trim()) {
++        return res.status(400).json({ error: 'Falta la imagen de referencia.', code: 'IMAGE_REQUIRED' });
++      }
++      if (typeof styleId !== 'string') {
++        return res.status(400).json({ error: 'Selecciona un estilo de dibujo.', code: 'INVALID_STYLE' });
++      }
++      const prompt = buildPortraitPrompt({ styleId, likenessLevel, detailLevel, preservedTraits });
++      const ai = getGeminiClient();
++      const inline = await resolveImageToInlineData(photoUrl);
++      if (!inline) {
++        return res.status(400).json({ error: 'No se pudo leer la foto. Usa una imagen PNG, JPEG o WebP.', code: 'INVALID_IMAGE' });
++      }
++      const imageUrl = await generateRasterImage(ai, {
++        parts: [
++          { text: 'PHOTO REFERENCE — redraw this person and scene in the requested style:' },
++          { inlineData: inline },
++          { text: prompt },
++        ],
++      });
++      return res.json({ imageUrl });
++    } catch (err) {
++      return handleApiError(res, err);
++    }
++  });
++
+   // Analyze uploaded character portrait to keep visual consistency in Mode B scenes
+   app.post('/api/analyze-character', async (req: Request, res: Response) => {
+     try {
+@@ -211,7 +213,7 @@
+ 
+       const ai = getGeminiClient();
+       const response = await ai.models.generateContent({
+-        model: 'gemini-4-hydrogen',
++        model: process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_TEXT_MODEL,
+         contents: {
+           parts: [
+             { inlineData: inline },
+@@ -221,7 +223,6 @@
+           ],
+         },
+         config: {
+-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+           responseMimeType: 'application/json',
+           responseSchema: {
+             type: Type.OBJECT,
+@@ -273,7 +274,7 @@
+ 
+       const ai = getGeminiClient();
+       const response = await ai.models.generateContent({
+-        model: 'gemini-4-hydrogen',
++        model: process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_TEXT_MODEL,
+         contents: {
+           parts: [
+             { inlineData: inline },
+@@ -283,7 +284,6 @@
+           ],
+         },
+         config: {
+-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+           responseMimeType: 'application/json',
+           responseSchema: {
+             type: Type.OBJECT,
+@@ -329,7 +329,7 @@
+     }
+   });
+ 
+-  // Generate bespoke illustrated SVG scene matching user's prompt, character, and basic animation style
++  // Generate an actual image with the selected style and optional references.
+   app.post('/api/generate-scene', async (req: Request, res: Response) => {
+     try {
+       const {
+@@ -340,135 +340,61 @@
+         aspectRatio,
+         character,
+         sceneReferenceUrl,
+-      } = req.body as {
+-        subject?: string;
+-        environment?: string;
+-        styleId?: string;
+-        styleName?: string;
+-        aspectRatio?: '9:16' | '1:1' | '16:9';
+-        character?: {
+-          name?: string;
+-          avatarUrl?: string;
+-          visualDescription?: string;
+-        } | null;
+-        sceneReferenceUrl?: string;
+-      };
+-
+-      if (!subject && !environment && !sceneReferenceUrl) {
+-        return res
+-          .status(400)
+-          .json({ error: 'Describe la escena o sube una foto para recrear.' });
+-      }
+-
+-      const ratio =
+-        aspectRatio === '16:9' || aspectRatio === '1:1' ? aspectRatio : '9:16';
+-      const dims =
+-        ratio === '16:9'
+-          ? { w: 1280, h: 720 }
+-          : ratio === '1:1'
+-          ? { w: 900, h: 900 }
+-          : { w: 720, h: 1280 };
+-
+-      const artDirection =
+-        STYLE_ART_DIRECTIONS[styleId || 'anime'] ?? STYLE_ART_DIRECTIONS.anime;
+-
++      } = req.body ?? {};
++
++      if (
++        (subject !== undefined && typeof subject !== 'string') ||
++        (environment !== undefined && typeof environment !== 'string') ||
++        (styleId !== undefined && typeof styleId !== 'string') ||
++        (styleName !== undefined && typeof styleName !== 'string') ||
++        (sceneReferenceUrl !== undefined && typeof sceneReferenceUrl !== 'string') ||
++        (character != null && (
++          typeof character !== 'object' || Array.isArray(character) ||
++          ['name', 'avatarUrl', 'visualDescription'].some((key) =>
++            character[key] !== undefined && typeof character[key] !== 'string'
++          )
++        ))
++      ) {
++        return res.status(400).json({ error: 'Los datos de la escena no son válidos.', code: 'INVALID_OPTIONS' });
++      }
++      if (!subject?.trim() && !environment?.trim() && !sceneReferenceUrl) {
++        return res.status(400).json({ error: 'Describe la escena o sube una foto para recrear.', code: 'SCENE_REQUIRED' });
++      }
++      if (aspectRatio !== undefined && !['9:16', '1:1', '16:9'].includes(aspectRatio)) {
++        return res.status(400).json({ error: 'El formato de imagen no es válido.', code: 'INVALID_ASPECT_RATIO' });
++      }
++      const prompt = buildScenePrompt({ subject, environment, styleId, styleName, character });
++      const ai = getGeminiClient();
+       const parts: Array<
+         { text: string } | { inlineData: { mimeType: string; data: string } }
+       > = [];
+ 
+       if (character?.avatarUrl) {
+-        const charInline = await resolveImageToInlineData(character.avatarUrl).catch(
+-          () => null
+-        );
+-        if (charInline) {
+-          parts.push({
+-            text: `Imagen de referencia del personaje guardado "${character.name || 'Personaje'}":`,
+-          });
+-          parts.push({ inlineData: charInline });
++        const charInline = await resolveImageToInlineData(character.avatarUrl);
++        if (!charInline) {
++          return res.status(400).json({ error: 'No se pudo leer la imagen del personaje. Vuelve a seleccionarlo.', code: 'INVALID_CHARACTER_IMAGE' });
+         }
+-      }
+-
++        parts.push({ text: `CHARACTER — identity reference for "${character.name || 'Personaje'}":` });
++        parts.push({ inlineData: charInline });
++      }
+       if (sceneReferenceUrl) {
+-        const refInline = await resolveImageToInlineData(sceneReferenceUrl).catch(
+-          () => null
+-        );
+-        if (refInline) {
+-          parts.push({
+-            text: 'Foto de referencia cuya composición, pose y entorno debe recrear la ilustración:',
+-          });
+-          parts.push({ inlineData: refInline });
++        const refInline = await resolveImageToInlineData(sceneReferenceUrl);
++        if (!refInline) {
++          return res.status(400).json({ error: 'No se pudo leer la foto de la escena. Vuelve a subirla.', code: 'INVALID_SCENE_IMAGE' });
+         }
+-      }
+-
+-      const prompt = `Eres un director de arte e ilustrador vectorial experto. Genera una ilustración completa en SVG de alta calidad artística (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.w} ${dims.h}">) que represente EXACTAMENTE lo que pide el usuario.
+-
+-REQUISITOS DE LA ESCENA:
+-- Acción / Sujeto: ${subject || 'posando en la escena de referencia'}
+-- Entorno / Atmósfera: ${environment || 'escenario detallado acorde a la acción'}
+-- Personaje: ${
+-        character
+-          ? `${character.name || 'Personaje'}${
+-              character.visualDescription
+-                ? ` (${character.visualDescription})`
+-                : ' (mantén el peinado, colores y vestuario de su imagen de referencia)'
+-            }`
+-          : 'Un protagonista ilustrado original acorde a la escena'
+-      }
+-- Estilo visual obligatorio ("${styleName || styleId}"): ${artDirection}
+-
+-REGLAS DE DIBUJO SVG (CRÍTICO):
+-1. Dibuja una ilustración artística rica, expresiva y detallada usando múltiples capas (<defs> con linearGradient/radialGradient/pattern/filter, fondo completo, planos intermedios arquitectónicos o naturales, el personaje dibujado con anatomía estilizada, ropa, cabello, rostro expresivo, postura acorde a "${subject}", objetos de la escena, efectos de luz/lluvia/partículas/sombras y primer plano).
+-2. NO escribas texto ni títulos ni etiquetas sobre la imagen (cero <text> descriptivos en el dibujo).
+-3. NO dibujes recuadros con fotos ni marcos de tarjeta; todo el lienzo ${dims.w}x${dims.h} debe ser la escena ilustrada integrada.
+-4. Usa coordenadas proporcionales dentro de viewBox="0 0 ${dims.w} ${dims.h}" y XML válido estricto.`;
+-
++        parts.push({ text: 'SCENE — composition, action, pose and environment reference:' });
++        parts.push({ inlineData: refInline });
++      }
+       parts.push({ text: prompt });
+-
+-      const ai = getGeminiClient();
+-      const response = await ai.models.generateContent({
+-        model: 'gemini-4-hydrogen',
+-        contents: { parts },
+-        config: {
+-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+-          responseMimeType: 'application/json',
+-          responseSchema: {
+-            type: Type.OBJECT,
+-            properties: {
+-              title: {
+-                type: Type.STRING,
+-                description: 'Título corto en español de la escena ilustrada.',
+-              },
+-              sceneSummary: {
+-                type: Type.STRING,
+-                description: 'Breve resumen en español de lo ilustrado.',
+-              },
+-              svg: {
+-                type: Type.STRING,
+-                description: `Código SVG completo y válido con viewBox="0 0 ${dims.w} ${dims.h}" que ilustra fielmente la escena, personaje y estilo.`,
+-              },
+-            },
+-            required: ['title', 'sceneSummary', 'svg'],
+-          },
+-        },
+-      });
+-
+-      const parsed = JSON.parse(response.text ?? '{}') as {
+-        title?: string;
+-        sceneSummary?: string;
+-        svg?: string;
+-      };
+-
+-      if (!parsed.svg) {
+-        throw new Error('EMPTY_SVG_RESPONSE');
+-      }
+-
+-      const cleanSvg = sanitizeSvg(parsed.svg, dims.w, dims.h);
++      const imageUrl = await generateRasterImage(ai, {
++        parts,
++        aspectRatio: aspectRatio ?? '9:16',
++      });
++      const title = [character?.name, subject?.trim() || 'Escena ilustrada'].filter(Boolean).join(' — ');
+       return res.json({
+-        title: parsed.title || subject || 'Escena ilustrada',
+-        sceneSummary: parsed.sceneSummary || `${subject} · ${environment}`,
+-        svg: cleanSvg,
+-        width: dims.w,
+-        height: dims.h,
++        imageUrl,
++        title,
++        sceneSummary: [subject?.trim(), environment?.trim()].filter(Boolean).join(' · ') || 'Escena recreada a partir de la referencia.',
+       });
+     } catch (err) {
+       return handleApiError(res, err);
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -27,6 +27,7 @@
+ } from './utils/imageStylizer';
+ 
+ interface ResultSession {
++  creationId?: string;
+   character: Character;
+   originalUrl: string;
+   illustratedUrl: string;
+@@ -110,6 +111,7 @@
+         styleId: params.styleId,
+         likenessLevel: 85,
+         detailLevel: 75,
++        preservedTraits: params.preservedTraits,
+       }),
+       analyzeCharacterTraits(params.photoUrl, style.name),
+     ]);
+@@ -137,9 +139,10 @@
+       createdAt: 'Guardado · Activo',
+     };
+ 
++    const newCreationId = `cre-${Date.now()}`;
+     store.addCharacter(newCharacter);
+     store.addCreation({
+-      id: `cre-${Date.now()}`,
++      id: newCreationId,
+       title: newCharacter.name,
+       styleName: style.name,
+       status: 'Completado',
+@@ -152,6 +155,7 @@
+     });
+ 
+     setResultSession({
++      creationId: newCreationId,
+       character: newCharacter,
+       originalUrl: originalForCompare,
+       illustratedUrl,
+@@ -259,6 +263,9 @@
+               likenessLevel: likeness,
+               detailLevel: detail,
+             });
++            if (resultSession.creationId) {
++              store.updateCreation(resultSession.creationId, { imageUrl: newUrl });
++            }
+           }}
+           onSaveCharacterName={(name) => {
+             setResultSession((prev) => ({
+@@ -336,6 +343,11 @@
+       )}
+ 
+       <OfflineIndicator />
++      {store.persistenceError && (
++        <p role="alert" className="fixed top-16 left-4 right-4 z-[60] mx-auto max-w-2xl rounded-xl border border-amber-400/40 bg-surface-container p-3 text-sm text-amber-200 shadow-lg">
++          {store.persistenceError}
++        </p>
++      )}
+       <BottomNavBar currentRoute={route} onNavigate={navigate} />
+     </div>
+   );
+--- a/src/components/ImageWithFallback.tsx
++++ b/src/components/ImageWithFallback.tsx
+@@ -1,4 +1,4 @@
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
+ 
+ interface ImageWithFallbackProps {
+   src: string;
+@@ -14,6 +14,10 @@
+   fallbackLabel,
+ }: ImageWithFallbackProps) {
+   const [hasError, setHasError] = useState(false);
++
++  useEffect(() => {
++    setHasError(false);
++  }, [src]);
+ 
+   if (hasError || !src) {
+     return (
+--- a/src/components/ScreenModeA.tsx
++++ b/src/components/ScreenModeA.tsx
+@@ -38,6 +38,7 @@
+     'Pose y encuadre',
+   ]);
+   const [isGenerating, setIsGenerating] = useState(false);
++  const [generationError, setGenerationError] = useState<string | null>(null);
+   const [cameraOpen, setCameraOpen] = useState(false);
+   const [cameraError, setCameraError] = useState<string | null>(null);
+ 
+@@ -122,6 +123,7 @@
+ 
+   const handleGenerateClick = async () => {
+     if (isGenerating) return;
++    setGenerationError(null);
+     setIsGenerating(true);
+     try {
+       await onGenerate({
+@@ -130,6 +132,12 @@
+         styleId: selectedStyle.id,
+         preservedTraits,
+       });
++    } catch (error) {
++      setGenerationError(
++        error instanceof Error
++          ? error.message
++          : 'No se pudo generar el personaje. Inténtalo de nuevo.'
++      );
+     } finally {
+       setIsGenerating(false);
+     }
+@@ -332,7 +340,7 @@
+             </span>
+           </div>
+           <p className="text-[12px] leading-[16px] text-text-secondary">
+-            Bloquea los rasgos que no quieres que cambien
++            Elige qué rasgos debe conservar la ilustración
+           </p>
+           <div className="flex flex-wrap gap-3">
+             {PRESERVE_OPTIONS.map((trait) => {
+@@ -365,6 +373,11 @@
+       {/* Fixed Bottom CTA above BottomNavBar */}
+       <div className="fixed bottom-[70px] left-0 right-0 z-40 px-4 py-3 bg-gradient-to-t from-surface via-surface/95 to-transparent pointer-events-none">
+         <div className="max-w-5xl mx-auto pointer-events-auto">
++          {generationError && (
++            <p role="alert" className="mb-2 rounded-xl border border-red-400/40 bg-surface-container p-3 text-sm text-red-200">
++              {generationError}
++            </p>
++          )}
+           <button
+             type="button"
+             disabled={isGenerating}
+--- a/src/components/ScreenResult.tsx
++++ b/src/components/ScreenResult.tsx
+@@ -35,6 +35,7 @@
+   const [likenessLevel, setLikenessLevel] = useState(character.likenessLevel);
+   const [charName, setCharName] = useState(character.name);
+   const [isUpdating, setIsUpdating] = useState(false);
++  const [adjustmentError, setAdjustmentError] = useState<string | null>(null);
+   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+ 
+   const containerRef = useRef<HTMLDivElement | null>(null);
+@@ -73,16 +74,25 @@
+   };
+ 
+   const handleApplyAdjustment = async () => {
++    if (isUpdating) return;
++    setAdjustmentError(null);
+     setIsUpdating(true);
+     try {
+       const updated = await stylizePhotoToCharacter(originalUrl, isCustomPhoto, {
+         styleId: character.styleId,
+         likenessLevel,
+         detailLevel,
++        preservedTraits: character.preservedTraits,
+       });
+       onUpdateIllustration(updated, likenessLevel, detailLevel);
+       setActiveSheet(null);
+       showToast('Ilustración ajustada');
++    } catch (error) {
++      setAdjustmentError(
++        error instanceof Error
++          ? error.message
++          : 'No pudimos regenerar la ilustración. Inténtalo de nuevo.'
++      );
+     } finally {
+       setIsUpdating(false);
+     }
+@@ -221,7 +231,10 @@
+         <section aria-label="Acciones rápidas" className="grid grid-cols-4 gap-3">
+           <button
+             type="button"
+-            onClick={() => setActiveSheet('detail')}
++            onClick={() => {
++              setAdjustmentError(null);
++              setActiveSheet('detail');
++            }}
+             className="group flex flex-col items-center justify-center gap-2 bg-surface-elevated hover:bg-surface-container-high hover:ring-primary/40 active:scale-95 transition-all duration-200 py-3.5 px-2 rounded-xl ring-1 ring-white/10"
+           >
+             <div className="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center group-hover:bg-primary-container/20 transition-colors duration-200">
+@@ -236,7 +249,10 @@
+ 
+           <button
+             type="button"
+-            onClick={() => setActiveSheet('likeness')}
++            onClick={() => {
++              setAdjustmentError(null);
++              setActiveSheet('likeness');
++            }}
+             className="group flex flex-col items-center justify-center gap-2 bg-surface-elevated hover:bg-surface-container-high hover:ring-primary/40 active:scale-95 transition-all duration-200 py-3.5 px-2 rounded-xl ring-1 ring-white/10"
+           >
+             <div className="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center group-hover:bg-primary-container/20 transition-colors duration-200">
+@@ -305,12 +321,13 @@
+             <div className="w-10 h-1 rounded-full bg-outline-variant mx-auto sm:hidden" />
+             <div className="flex items-center justify-between">
+               <h3 className="font-display text-base font-bold text-text-primary">
+-                {activeSheet === 'detail' && 'Corregir detalle y trazo'}
++                {activeSheet === 'detail' && 'Ajustar nivel de detalle'}
+                 {activeSheet === 'likeness' && 'Ajustar parecido facial'}
+                 {activeSheet === 'save' && 'Guardar personaje reutilizable'}
+               </h3>
+               <button
+                 type="button"
++                disabled={isUpdating}
+                 onClick={() => setActiveSheet(null)}
+                 className="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface-variant"
+               >
+@@ -318,10 +335,26 @@
+               </button>
+             </div>
+ 
++            {(activeSheet === 'detail' || activeSheet === 'likeness') && (
++              <p className="text-sm text-on-surface-variant">
++                Al aplicar los ajustes se generará una nueva ilustración a partir
++                de tu foto, con el estilo y los rasgos seleccionados.
++              </p>
++            )}
++
++            {adjustmentError && activeSheet !== 'save' && (
++              <p
++                role="alert"
++                className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-sm text-red-200"
++              >
++                {adjustmentError}
++              </p>
++            )}
++
+             {activeSheet === 'detail' && (
+               <div className="space-y-4">
+                 <div className="flex justify-between text-sm">
+-                  <span className="text-on-surface-variant">Definición de tinta</span>
++                  <span className="text-on-surface-variant">Nivel de detalle</span>
+                   <span className="font-semibold text-primary tabular-nums">
+                     {detailLevel}%
+                   </span>
+@@ -331,6 +364,7 @@
+                   min={20}
+                   max={100}
+                   value={detailLevel}
++                  disabled={isUpdating}
+                   onChange={(e) => setDetailLevel(Number(e.target.value))}
+                   className="w-full accent-primary-container"
+                 />
+@@ -358,6 +392,7 @@
+                   min={30}
+                   max={100}
+                   value={likenessLevel}
++                  disabled={isUpdating}
+                   onChange={(e) => setLikenessLevel(Number(e.target.value))}
+                   className="w-full accent-primary-container"
+                 />
+--- a/src/hooks/useTrazumiStore.ts
++++ b/src/hooks/useTrazumiStore.ts
+@@ -81,12 +81,16 @@
+ 
+ export function useTrazumiStore() {
+   const [state, setState] = useState<TrazumiPersistedState>(loadInitialState);
++  const [persistenceError, setPersistenceError] = useState<string | null>(null);
+ 
+   useEffect(() => {
+     try {
+       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
++      setPersistenceError(null);
+     } catch {
+-      // Ignore quota exceeded errors
++      setPersistenceError(
++        'No se pudieron guardar los últimos cambios en este navegador. Descarga tus imágenes antes de cerrar o recargar la aplicación.'
++      );
+     }
+   }, [state]);
+ 
+@@ -161,6 +165,15 @@
+     }));
+   };
+ 
++  const updateCreation = (id: string, patch: Partial<CreationItem>) => {
++    setState((prev) => ({
++      ...prev,
++      creations: prev.creations.map((creation) =>
++        creation.id === id ? { ...creation, ...patch } : creation
++      ),
++    }));
++  };
++
+   const clearAllHistory = () => {
+     setState((prev) => ({
+       ...prev,
+@@ -188,11 +201,13 @@
+     activeCharacterId: state.activeCharacterId,
+     creations: state.creations,
+     profile: state.profile,
++    persistenceError,
+     setActiveCharacterId,
+     addCharacter,
+     updateCharacter,
+     deleteCharacter,
+     addCreation,
++    updateCreation,
+     deleteCreation,
+     clearAllHistory,
+     updateProfile,
+--- a/src/utils/imageStylizer.ts
++++ b/src/utils/imageStylizer.ts
+@@ -1,13 +1,68 @@
+-import { AspectRatio, ExportPreferences } from '../types/trazumi';
+-import {
+-  DEFAULT_RESULT_PAIR,
+-  MODE_A_STYLES,
+-} from '../data/trazumiData';
++import type { AspectRatio, ExportPreferences, PreserveTrait } from '../types/trazumi';
+ 
+ export interface StylizeOptions {
+   styleId: string;
+-  likenessLevel?: number; // 0..100
+-  detailLevel?: number; // 0..100
++  likenessLevel?: number; // 0..100: identity fidelity, never a blend with the photo
++  detailLevel?: number; // 0..100: detail within the selected drawing style
++  preservedTraits?: PreserveTrait[];
++}
++
++interface ImageApiResponse {
++  imageUrl?: string;
++  title?: string;
++  sceneSummary?: string;
++}
++
++async function postJson<T>(
++  endpoint: string,
++  body: unknown,
++  fallbackMessage: string,
++  timeoutMs = 180_000
++): Promise<T> {
++  const controller = new AbortController();
++  const timeout = setTimeout(() => controller.abort(), timeoutMs);
++  try {
++    const response = await fetch(endpoint, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify(body),
++      signal: controller.signal,
++    });
++    const data = await response.json().catch(() => null);
++    if (!response.ok) {
++      throw new Error(
++        typeof data?.error === 'string'
++          ? data.error
++          : response.status === 413
++          ? 'La imagen es demasiado grande. Prueba con una foto de menor tamaño.'
++          : fallbackMessage
++      );
++    }
++    if (!data || typeof data !== 'object' || Array.isArray(data)) {
++      throw new Error(fallbackMessage);
++    }
++    return data as T;
++  } catch (error) {
++    if (controller.signal.aborted) {
++      throw new Error('La solicitud ha tardado demasiado. Inténtalo de nuevo.');
++    }
++    if (error instanceof TypeError) {
++      throw new Error('No se pudo conectar con el servidor. Comprueba tu conexión.');
++    }
++    throw error;
++  } finally {
++    clearTimeout(timeout);
++  }
++}
++
++function requireGeneratedImage(imageUrl: unknown): string {
++  if (
++    typeof imageUrl !== 'string' ||
++    !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(imageUrl)
++  ) {
++    throw new Error('La IA no ha devuelto una imagen válida. Inténtalo de nuevo.');
++  }
++  return imageUrl;
+ }
+ 
+ function resolveLoadableUrl(src: string): string {
+@@ -27,430 +82,68 @@
+   });
+ }
+ 
+-/**
+- * Edge-preserving surface smoothing (fast bilateral approximation) so skin,
+- * hair, and clothes render as clean cartoon/anime cel zones before quantization.
+- */
+-function smoothSurface(
+-  src: Uint8ClampedArray,
+-  width: number,
+-  height: number,
+-  passes: number,
+-  colorSigma: number
+-): Uint8ClampedArray {
+-  let input = new Uint8ClampedArray(src);
+-  let output = new Uint8ClampedArray(src.length);
+-  const invSigmaSq = 1 / (2 * colorSigma * colorSigma);
+-
+-  for (let p = 0; p < passes; p++) {
+-    for (let y = 0; y < height; y++) {
+-      for (let x = 0; x < width; x++) {
+-        const idx = (y * width + x) * 4;
+-        const cr = input[idx];
+-        const cg = input[idx + 1];
+-        const cb = input[idx + 2];
+-
+-        let sumR = 0;
+-        let sumG = 0;
+-        let sumB = 0;
+-        let wSum = 0;
+-
+-        for (let dy = -2; dy <= 2; dy++) {
+-          const ny = Math.min(height - 1, Math.max(0, y + dy));
+-          for (let dx = -2; dx <= 2; dx++) {
+-            const nx = Math.min(width - 1, Math.max(0, x + dx));
+-            const nIdx = (ny * width + nx) * 4;
+-            const nr = input[nIdx];
+-            const ng = input[nIdx + 1];
+-            const nb = input[nIdx + 2];
+-            const dr = nr - cr;
+-            const dg = ng - cg;
+-            const db = nb - cb;
+-            const distSq = dr * dr + dg * dg + db * db;
+-            const w = Math.exp(-distSq * invSigmaSq);
+-            sumR += nr * w;
+-            sumG += ng * w;
+-            sumB += nb * w;
+-            wSum += w;
+-          }
+-        }
+-
+-        output[idx] = Math.round(sumR / wSum);
+-        output[idx + 1] = Math.round(sumG / wSum);
+-        output[idx + 2] = Math.round(sumB / wSum);
+-        output[idx + 3] = 255;
+-      }
+-    }
+-    input = output;
+-    if (p < passes - 1) {
+-      output = new Uint8ClampedArray(src.length);
+-    }
+-  }
+-  return input;
+-}
+-
+-/**
+- * Generates a stylized character illustration from a photo using multi-pass
+- * bilateral surface smoothing, 3x3 Sobel ink contour detection, and style-specific
+- * color quantization + overlays for all 10 basic animation styles.
+- */
++/** Generate a new illustration using the photo as a visual reference. */
+ export async function stylizePhotoToCharacter(
+   photoUrl: string,
+   _isCustomPhoto: boolean,
+   options: StylizeOptions
+ ): Promise<string> {
+-  try {
+-    const img = await loadImage(photoUrl);
+-    const width = 540;
+-    const height = 720;
+-    const canvas = document.createElement('canvas');
+-    canvas.width = width;
+-    canvas.height = height;
+-    const ctx = canvas.getContext('2d');
+-    if (!ctx) return DEFAULT_RESULT_PAIR.afterUrl;
+-
+-    const imgRatio = img.width / img.height;
+-    const targetRatio = width / height;
+-    let sx = 0;
+-    let sy = 0;
+-    let sw = img.width;
+-    let sh = img.height;
+-    if (imgRatio > targetRatio) {
+-      sw = img.height * targetRatio;
+-      sx = (img.width - sw) / 2;
+-    } else {
+-      sh = img.width / targetRatio;
+-      sy = (img.height - sh) / 2;
+-    }
+-
+-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+-
+-    const imageData = ctx.getImageData(0, 0, width, height);
+-    const data = imageData.data;
+-
+-    const likeness = (options.likenessLevel ?? 85) / 100;
+-    const detail = (options.detailLevel ?? 75) / 100;
+-    const smoothPasses =
+-      options.styleId === 'acuarela-oscura' || options.styleId === 'comedia-tv'
+-        ? 2
+-        : 1;
+-    const smoothed = smoothSurface(
+-      data,
+-      width,
+-      height,
+-      smoothPasses,
+-      options.styleId === '3d-estilizado' ? 28 : 38
+-    );
+-
+-    const lumMap = new Float32Array(width * height);
+-    for (let i = 0; i < width * height; i++) {
+-      const idx = i * 4;
+-      lumMap[i] =
+-        0.299 * smoothed[idx] +
+-        0.587 * smoothed[idx + 1] +
+-        0.114 * smoothed[idx + 2];
+-    }
+-
+-    const levels =
+-      options.styleId === 'comedia-tv'
+-        ? 4
+-        : options.styleId === 'manga-mono'
+-        ? 3
+-        : options.styleId === '3d-estilizado' || options.styleId === 'arte-conceptual'
+-        ? 8
+-        : options.styleId === 'acuarela-oscura'
+-        ? 7
+-        : 5;
+-    const step = 255 / levels;
+-
+-    const edgeThreshold =
+-      options.styleId === 'comic-tinta' || options.styleId === 'accion-lineas'
+-        ? 88 - detail * 40
+-        : options.styleId === 'comedia-tv'
+-        ? 95 - detail * 35
+-        : options.styleId === '3d-estilizado' || options.styleId === 'acuarela-oscura'
+-        ? 160 - detail * 45
+-        : 112 - detail * 42;
+-
+-    const styleObj = MODE_A_STYLES.find((s) => s.id === options.styleId);
+-
+-    for (let y = 1; y < height - 1; y++) {
+-      for (let x = 1; x < width - 1; x++) {
+-        const pIdx = y * width + x;
+-        const idx = pIdx * 4;
+-
+-        // 3x3 Sobel gradient magnitude for crisp connected ink lines
+-        const tl = lumMap[pIdx - width - 1];
+-        const tc = lumMap[pIdx - width];
+-        const tr = lumMap[pIdx - width + 1];
+-        const ml = lumMap[pIdx - 1];
+-        const mr = lumMap[pIdx + 1];
+-        const bl = lumMap[pIdx + width - 1];
+-        const bc = lumMap[pIdx + width];
+-        const br = lumMap[pIdx + width + 1];
+-
+-        const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+-        const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+-        const grad = Math.sqrt(gx * gx + gy * gy);
+-
+-        const r = smoothed[idx];
+-        const g = smoothed[idx + 1];
+-        const b = smoothed[idx + 2];
+-        const lum = lumMap[pIdx];
+-
+-        const edgeStrength = Math.max(
+-          0,
+-          Math.min(1, (grad - edgeThreshold) / 55)
+-        );
+-
+-        let outR: number;
+-        let outG: number;
+-        let outB: number;
+-
+-        if (options.styleId === 'manga-mono') {
+-          const quantized = Math.round(lum / step) * step;
+-          const screentone =
+-            (x + y) % 5 === 0 && (x - y + 500) % 5 === 0 && quantized < 165
+-              ? -45
+-              : 0;
+-          const val = Math.max(14, Math.min(250, quantized + screentone));
+-          outR = val;
+-          outG = val;
+-          outB = Math.min(255, val + 4);
+-        } else {
+-          let qr = Math.round(r / step) * step;
+-          let qg = Math.round(g / step) * step;
+-          let qb = Math.round(b / step) * step;
+-
+-          if (options.styleId === 'anime-cine') {
+-            qr = Math.min(255, qr * 1.05 + 10);
+-            qg = Math.min(255, qg * 0.96 + 4);
+-            qb = Math.min(255, qb * 1.15 + 18);
+-          } else if (options.styleId === 'comedia-tv') {
+-            // Boost saturation and bright flat cartoon tones
+-            const avg = (qr + qg + qb) / 3;
+-            qr = Math.max(0, Math.min(255, avg + (qr - avg) * 1.35 + 12));
+-            qg = Math.max(0, Math.min(255, avg + (qg - avg) * 1.32 + 10));
+-            qb = Math.max(0, Math.min(255, avg + (qb - avg) * 1.25 + 6));
+-          } else if (options.styleId === 'aventura-cel') {
+-            const avg = (qr + qg + qb) / 3;
+-            qr = Math.max(0, Math.min(255, avg + (qr - avg) * 1.22 + 8));
+-            qg = Math.max(0, Math.min(255, avg + (qg - avg) * 1.2 + 8));
+-            qb = Math.max(0, Math.min(255, avg + (qb - avg) * 1.25 + 12));
+-          } else if (options.styleId === 'comic-tinta') {
+-            const crosshatch =
+-              lum < 120 && (x + y) % 6 === 0 ? 0.55 : lum < 85 ? 0.35 : 1.16;
+-            qr = Math.min(255, qr * crosshatch);
+-            qg = Math.min(255, qg * crosshatch);
+-            qb = Math.min(255, qb * crosshatch * 1.06);
+-          } else if (options.styleId === 'accion-lineas') {
+-            qr = Math.min(255, qr * 1.16 + 12);
+-            qg = Math.min(255, qg * 0.92);
+-            qb = Math.min(255, qb * 1.12 + 16);
+-          } else if (options.styleId === '3d-estilizado') {
+-            const spec = lum > 175 ? 20 : lum < 75 ? -10 : 8;
+-            qr = Math.max(0, Math.min(255, qr * 1.04 + spec));
+-            qg = Math.max(0, Math.min(255, qg * 1.03 + spec));
+-            qb = Math.max(0, Math.min(255, qb * 1.08 + spec));
+-          } else if (options.styleId === 'acuarela-oscura') {
+-            const grain = ((x * 13 + y * 29) % 11) - 5;
+-            qr = Math.max(0, Math.min(255, qr * 0.95 + 12 + grain));
+-            qg = Math.max(0, Math.min(255, qg * 0.97 + 10 + grain));
+-            qb = Math.max(0, Math.min(255, qb * 1.14 + 20 + grain));
+-          } else if (options.styleId === 'cyberpunk-neon') {
+-            if (lum < 85) {
+-              qr = Math.min(255, qr * 0.65 + 10);
+-              qg = Math.min(255, qg * 0.72 + 16);
+-              qb = Math.min(255, qb * 1.3 + 28);
+-            } else {
+-              qr = Math.min(255, qr * 1.2 + 16);
+-              qg = Math.min(255, qg * 0.84);
+-              qb = Math.min(255, qb * 1.24 + 22);
+-            }
+-          } else if (options.styleId === 'arte-conceptual') {
+-            const contrast = lum < 100 ? 0.82 : 1.14;
+-            qr = Math.min(255, qr * contrast + 8);
+-            qg = Math.min(255, qg * contrast + 10);
+-            qb = Math.min(255, qb * contrast + 6);
+-          }
+-
+-          const stylizeStrength = 0.52 + (1 - likeness) * 0.4;
+-          outR = Math.round(r * (1 - stylizeStrength) + qr * stylizeStrength);
+-          outG = Math.round(g * (1 - stylizeStrength) + qg * stylizeStrength);
+-          outB = Math.round(b * (1 - stylizeStrength) + qb * stylizeStrength);
+-        }
+-
+-        if (edgeStrength > 0.05) {
+-          let inkR = 14;
+-          let inkG = 14;
+-          let inkB = 22;
+-          if (options.styleId === 'anime-cine') {
+-            inkR = 28;
+-            inkG = 20;
+-            inkB = 54;
+-          } else if (options.styleId === 'acuarela-oscura') {
+-            inkR = 52;
+-            inkG = 44;
+-            inkB = 82;
+-          } else if (options.styleId === 'cyberpunk-neon') {
+-            inkR = 244;
+-            inkG = 63;
+-            inkB = 115;
+-          }
+-          outR = Math.round(outR * (1 - edgeStrength) + inkR * edgeStrength);
+-          outG = Math.round(outG * (1 - edgeStrength) + inkG * edgeStrength);
+-          outB = Math.round(outB * (1 - edgeStrength) + inkB * edgeStrength);
+-        }
+-
+-        data[idx] = outR;
+-        data[idx + 1] = outG;
+-        data[idx + 2] = outB;
+-      }
+-    }
+-
+-    ctx.putImageData(imageData, 0, 0);
+-
+-    // Style-authentic atmospheric overlays
+-    if (options.styleId === 'accion-lineas') {
+-      ctx.save();
+-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+-      ctx.lineWidth = 2;
+-      const cx = width * 0.5;
+-      const cy = height * 0.44;
+-      for (let i = 0; i < 42; i++) {
+-        const angle = (i / 42) * Math.PI * 2;
+-        const rInner = Math.min(width, height) * (0.42 + (i % 3) * 0.04);
+-        const rOuter = Math.max(width, height) * 0.85;
+-        ctx.beginPath();
+-        ctx.moveTo(cx + Math.cos(angle) * rInner, cy + Math.sin(angle) * rInner);
+-        ctx.lineTo(cx + Math.cos(angle) * rOuter, cy + Math.sin(angle) * rOuter);
+-        ctx.stroke();
+-      }
+-      ctx.restore();
+-    }
+-
+-    const accent = styleObj?.accentColor ?? '#7c3aed';
+-    const rim = ctx.createRadialGradient(
+-      width * 0.82,
+-      height * 0.2,
+-      30,
+-      width * 0.5,
+-      height * 0.5,
+-      width * 0.85
+-    );
+-    if (options.styleId === 'manga-mono') {
+-      rim.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
+-      rim.addColorStop(1, 'rgba(10, 10, 15, 0.22)');
+-    } else {
+-      rim.addColorStop(0, `${accent}30`);
+-      rim.addColorStop(0.55, 'rgba(255, 107, 107, 0.05)');
+-      rim.addColorStop(1, 'rgba(12, 13, 20, 0.3)');
+-    }
+-    ctx.fillStyle = rim;
+-    ctx.fillRect(0, 0, width, height);
+-
+-    return canvas.toDataURL('image/png');
+-  } catch {
+-    const style = MODE_A_STYLES.find((s) => s.id === options.styleId);
+-    return style?.imageUrl ?? DEFAULT_RESULT_PAIR.afterUrl;
+-  }
+-}
+-
+-/**
+- * Calls server-side Gemini 4 Hydrogen to extract visual traits of the character portrait
+- * so Mode B scenes draw the exact same person consistently.
+- */
++  const data = await postJson<ImageApiResponse>(
++    '/api/stylize-photo',
++    { photoUrl, ...options },
++    'No se pudo generar el personaje. Inténtalo de nuevo.'
++  );
++  return requireGeneratedImage(data.imageUrl);
++}
++
++/** Optional appearance metadata used when reusing the character in a scene. */
+ export async function analyzeCharacterTraits(
+   photoUrl: string,
+   styleName: string
+ ): Promise<string | undefined> {
+   try {
+-    const resp = await fetch('/api/analyze-character', {
+-      method: 'POST',
+-      headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ photoUrl, styleName }),
+-    });
+-    if (!resp.ok) return undefined;
+-    const data = (await resp.json()) as { visualDescription?: string };
+-    return data.visualDescription;
++    const data = await postJson<{ visualDescription?: string }>(
++      '/api/analyze-character',
++      { photoUrl, styleName },
++      'No se pudieron analizar los rasgos del personaje.',
++      45_000
++    );
++    return typeof data.visualDescription === 'string'
++      ? data.visualDescription
++      : undefined;
+   } catch {
++    // Metadata is optional; image generation errors are never hidden.
+     return undefined;
+   }
+ }
+ 
+-/**
+- * Calls server-side Gemini 4 Hydrogen to inspect an uploaded reference photo in Mode B
+- * and extract what the photo shows (subject action, environment, framing).
+- */
++/** Extract scene composition from an uploaded reference photo. */
+ export async function analyzeScenePhotoForPrompt(photoUrl: string): Promise<{
+   subject: string;
+   environment: string;
+   aspectRatio: AspectRatio;
+ }> {
+-  const resp = await fetch('/api/analyze-scene-photo', {
+-    method: 'POST',
+-    headers: { 'Content-Type': 'application/json' },
+-    body: JSON.stringify({ photoUrl }),
+-  });
+-
+-  const data = (await resp.json()) as {
++  const data = await postJson<{
+     subject?: string;
+     environment?: string;
+-    aspectRatio?: AspectRatio;
+-    error?: string;
+-  };
+-
+-  if (!resp.ok) {
+-    throw new Error(
+-      data.error || 'No se pudo analizar la foto de referencia.'
+-    );
+-  }
+-
++    aspectRatio?: string;
++  }>(
++    '/api/analyze-scene-photo',
++    { photoUrl },
++    'No se pudo analizar la foto de referencia.',
++    45_000
++  );
+   return {
+     subject: data.subject || 'recreando la pose de la foto de referencia',
+     environment: data.environment || 'escenario fiel a la composición original',
+-    aspectRatio: data.aspectRatio ?? '9:16',
++    aspectRatio:
++      data.aspectRatio === '16:9' || data.aspectRatio === '1:1'
++        ? data.aspectRatio
++        : '9:16',
+   };
+ }
+ 
+-/**
+- * Rasterizes a sanitized SVG string onto a crisp PNG data URL so it saves cleanly
+- * in localStorage and exports to PNG/JPEG/WEBP.
+- */
+-async function renderSvgToPngDataUrl(
+-  svg: string,
+-  width: number,
+-  height: number
+-): Promise<string> {
+-  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+-  const objectUrl = URL.createObjectURL(blob);
+-  try {
+-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+-      const image = new Image();
+-      image.onload = () => resolve(image);
+-      image.onerror = (err) => reject(err);
+-      image.src = objectUrl;
+-    });
+-    const canvas = document.createElement('canvas');
+-    canvas.width = width;
+-    canvas.height = height;
+-    const ctx = canvas.getContext('2d');
+-    if (!ctx) {
+-      return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+-    }
+-    ctx.drawImage(img, 0, 0, width, height);
+-    return canvas.toDataURL('image/png');
+-  } catch {
+-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+-  } finally {
+-    URL.revokeObjectURL(objectUrl);
+-  }
+-}
+-
+-/**
+- * Calls server-side Gemini 4 Hydrogen to illustrate a bespoke scene matching
+- * the user's prompt, optional reference photo, saved character, and selected style.
+- */
++/** Generate a raster image from text, an optional scene photo and a character. */
+ export async function generateSceneWithAI(params: {
+   styleId: string;
+   styleName: string;
+@@ -464,50 +157,13 @@
+   environment: string;
+   aspectRatio: AspectRatio;
+ }): Promise<{ imageUrl: string; title: string; sceneSummary: string }> {
+-  const resp = await fetch('/api/generate-scene', {
+-    method: 'POST',
+-    headers: { 'Content-Type': 'application/json' },
+-    body: JSON.stringify({
+-      styleId: params.styleId,
+-      styleName: params.styleName,
+-      character: params.character ?? null,
+-      sceneReferenceUrl: params.sceneReferenceUrl,
+-      subject: params.subject,
+-      environment: params.environment,
+-      aspectRatio: params.aspectRatio,
+-    }),
+-  });
+-
+-  const data = (await resp.json()) as {
+-    title?: string;
+-    sceneSummary?: string;
+-    svg?: string;
+-    width?: number;
+-    height?: number;
+-    error?: string;
+-  };
+-
+-  if (!resp.ok || !data.svg) {
+-    throw new Error(
+-      data.error || 'No se pudo generar la escena ilustrada. Inténtalo de nuevo.'
+-    );
+-  }
+-
+-  const dims =
+-    params.aspectRatio === '16:9'
+-      ? { w: 1280, h: 720 }
+-      : params.aspectRatio === '1:1'
+-      ? { w: 900, h: 900 }
+-      : { w: 720, h: 1280 };
+-
+-  const imageUrl = await renderSvgToPngDataUrl(
+-    data.svg,
+-    data.width || dims.w,
+-    data.height || dims.h
++  const data = await postJson<ImageApiResponse>(
++    '/api/generate-scene',
++    { ...params, character: params.character ?? null },
++    'No se pudo generar la escena ilustrada. Inténtalo de nuevo.'
+   );
+-
+   return {
+-    imageUrl,
++    imageUrl: requireGeneratedImage(data.imageUrl),
+     title: data.title || params.subject,
+     sceneSummary: data.sceneSummary || `${params.subject} · ${params.environment}`,
+   };
+--- /dev/null
++++ b/VALIDACION_ESTILOS.txt
+@@ -0,0 +1,20 @@
++TRAZUMI — VALIDACIÓN DE LA CORRECCIÓN DE ESTILOS
++Fecha: 2026-12-12
++
++$ node --check server.ts
++PASS
++
++
++$ node --check server/imageGeneration.ts
++PASS
++
++
++$ node --check src/utils/imageStylizer.ts
++PASS
++
++
++Pruebas automatizadas: npm test — 20 aprobadas, 0 fallos.
++Cliente de IA y fetch simulados; no solicitudes reales a Gemini.
++No se completó npm install: registry.npmjs.org respondió HTTP 403.
++La comprobación completa de tipos y la compilación Vite quedan pendientes en un entorno con dependencias.
++No se ha comprobado el resultado visual de una generación real.
+--- /dev/null
++++ b/server/imageGeneration.ts
+@@ -0,0 +1,216 @@
++import type { GenerateContentParameters, GenerateContentResponse, Part } from '@google/genai';
++
++export const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-image';
++export const DEFAULT_TEXT_MODEL = 'gemini-4-hydrogen';
++
++export class ImageGenerationError extends Error {
++  readonly code: string;
++  readonly status: number;
++
++  constructor(
++    code: string,
++    message: string,
++    status = 400
++  ) {
++    super(message);
++    this.name = 'ImageGenerationError';
++    this.code = code;
++    this.status = status;
++  }
++}
++
++export const MODE_A_STYLE_MAP: Record<string, string> = {
++  'comedia-tv': 'flat',
++  'aventura-cel': 'cel',
++  'comic-tinta': 'comic',
++  'anime-cine': 'anime',
++  'accion-lineas': 'action',
++  'manga-mono': 'manga',
++  '3d-estilizado': '3d',
++  'acuarela-oscura': 'watercolor',
++  'cyberpunk-neon': 'cyberpunk',
++  'arte-conceptual': 'concept',
++};
++
++export const STYLE_ART_DIRECTIONS: Record<string, string> = {
++  anime:
++    'Cinematic hand-drawn anime: redesigned expressive anime eyes and facial planes, clean tapered ink contours, grouped illustrated hair locks, two-tone cel shadows and painted atmospheric backgrounds. Every visible object must be drawn in the same anime language.',
++  comic:
++    'Western ink comic illustration: redraw the anatomy and facial planes with bold variable-width black ink outlines, sculpted black shadow shapes, cross-hatching and printed halftones. Use intentionally simplified graphic forms and a limited punchy palette.',
++  '3d':
++    'Stylized 3D animated-film character: rebuild the person as a visibly sculpted animation character with rounded designed shapes, stylized facial proportions, modeled hair, simplified materials, soft studio lighting and volumetric depth. Avoid photographic human skin and pores.',
++  watercolor:
++    'Hand-painted watercolor illustration on textured paper: reconstruct the face, hair, clothes and surroundings with expressive brush shapes, translucent pigment washes, bleeding edges, visible paper grain and sparse delicate ink lines. No photographic surface texture.',
++  cyberpunk:
++    'Drawn cyberpunk animation: redesigned anime facial features and hair shapes, deliberate angular ink contours, cel-shaded graphic surfaces, futuristic illustrated details, and cyan/magenta neon rim lighting against a drawn night setting. Neon colors alone are insufficient; all forms must be illustrated.',
++  concept:
++    'Painterly digital concept illustration: reconstruct all forms with visible designed brush strokes, simplified value masses, lost-and-found edges and atmospheric perspective. Use cinematic composition and expressive painted anatomy; no photo texture or photo paint-over filter.',
++  cel:
++    'Western adventure animation: redraw expressive facial features and heroic stylized proportions, clean confident contours, sculpted graphic hair, crisp two-tone cel shadows and flat saturated color areas. Keep the character and background consistently hand-drawn.',
++  action:
++    'Dynamic action anime illustration: redraw the character with angular expressive features, emphatic variable-weight ink strokes, graphic cel shadows, decisive hair shapes, energetic line accents and an illustrated setting. The result must visibly resemble an animation drawing.',
++  manga:
++    'Black-and-white manga drawing: redraw the face and body in expressive manga proportions using crisp black ink, white paper, screentone dot shading, hatching and designed hair silhouettes. Strict monochrome. Create actual manga line art, not a desaturated photograph.',
++  flat:
++    'Flat-color TV comedy cartoon: redraw the person with clearly simplified geometric facial features, expressive cartoon eyes and mouth, rounded graphic silhouettes, consistent clean outlines and solid color fills. Eliminate photographic detail, realistic skin texture and soft photo shading.',
++};
++
++const PRESERVED_TRAIT_DIRECTIONS: Record<string, string> = {
++  'Rasgos faciales': 'Preserve the recognizable facial identity and distinctive features while translating their shapes into the selected drawing style.',
++  'Pose y encuadre': 'Keep the pose, viewing angle, framing and relative placement of the subject from the reference.',
++  'Expresión': 'Keep the visible facial expression and emotion from the reference.',
++  'Vestuario': 'Keep the clothing, accessories and their characteristic colors and patterns, redrawn in the selected style.',
++};
++
++export interface PortraitPromptOptions {
++  styleId: string;
++  likenessLevel?: number;
++  detailLevel?: number;
++  preservedTraits?: string[];
++}
++
++function normalizedLevel(value: unknown, fallback: number, label: string): number {
++  if (value === undefined) return fallback;
++  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
++    throw new ImageGenerationError('INVALID_OPTIONS', `${label} debe estar entre 0 y 100.`);
++  }
++  return value;
++}
++
++export function getArtDirection(styleId: string): string {
++  if (!Object.hasOwn(STYLE_ART_DIRECTIONS, styleId)) {
++    throw new ImageGenerationError('INVALID_STYLE', 'El estilo seleccionado no es válido.');
++  }
++  return STYLE_ART_DIRECTIONS[styleId];
++}
++
++export function buildPortraitPrompt(options: PortraitPromptOptions): string {
++  if (!Object.hasOwn(MODE_A_STYLE_MAP, options.styleId)) {
++    throw new ImageGenerationError('INVALID_STYLE', 'El estilo seleccionado no es válido.');
++  }
++  const likeness = normalizedLevel(options.likenessLevel, 85, 'El parecido');
++  const detail = normalizedLevel(options.detailLevel, 75, 'El nivel de detalle');
++  const traits = options.preservedTraits ?? [];
++  if (!Array.isArray(traits) || traits.some((trait) =>
++    typeof trait !== 'string' || !Object.hasOwn(PRESERVED_TRAIT_DIRECTIONS, trait)
++  )) {
++    throw new ImageGenerationError('INVALID_OPTIONS', 'Los rasgos que se deben conservar no son válidos.');
++  }
++
++  return `Create one finished illustration by completely redrawing the person and scene in the attached reference photo.
++
++MANDATORY VISUAL STYLE:
++${getArtDirection(MODE_A_STYLE_MAP[options.styleId])}
++
++IDENTITY AND COMPOSITION:
++- Keep the person recognizable: retain their visible age, skin tone, distinctive facial features, hairstyle and characteristic accessories.
++- Identity fidelity target: ${likeness}/100. ${likeness >= 70
++    ? 'Preserve strong recognizable identity while fully translating the face and body into the drawing style.'
++    : 'Allow more expressive stylized proportions while retaining the main identifying features.'}
++- Identity fidelity describes recognition, never photographic texture or a blend with the original pixels. Even at 100/100, create a complete redraw.
++- Preserve the subject and general composition; keep all important parts inside the image.
++${[...new Set(traits)].map((trait) => `- ${PRESERVED_TRAIT_DIRECTIONS[trait]}`).join('\n')}
++
++FINISH:
++- Illustration detail target: ${detail}/100. ${detail >= 65
++    ? 'Use carefully finished contours, designed material shapes and style-appropriate secondary details.'
++    : 'Use a simpler, clean graphic treatment and fewer secondary details.'}
++- Redesign contours, facial construction, hair, clothing and shading in the requested artistic medium.
++- Do not merely recolor, posterize, trace photographic edges, apply a photo filter or overlay the original photograph.
++- Render a single coherent artwork with no comparison panel, decorative frame, title, labels or watermarks.
++- Return the actual generated image, not SVG, HTML, code or a written description.`;
++}
++
++export interface ScenePromptOptions {
++  subject?: string;
++  environment?: string;
++  styleId?: string;
++  styleName?: string;
++  character?: { name?: string; visualDescription?: string } | null;
++}
++
++export function buildScenePrompt(options: ScenePromptOptions): string {
++  const artDirection = getArtDirection(options.styleId ?? 'anime');
++  return `Create one finished illustrated scene as an actual generated image.
++
++SCENE REQUEST:
++- Subject and action: ${options.subject || 'recreate the pose and action in the scene reference'}
++- Environment and atmosphere: ${options.environment || 'a fully illustrated setting coherent with the reference and action'}
++- Character: ${options.character
++    ? `${options.character.name || 'Saved character'}; ${options.character.visualDescription || 'preserve the recognizable identity, hairstyle and outfit of the attached character reference'}`
++    : 'an original illustrated protagonist appropriate to the requested scene'}
++
++MANDATORY VISUAL STYLE:
++${artDirection}
++
++REFERENCE ROLES AND DRAWING REQUIREMENTS:
++- A reference labeled CHARACTER defines the protagonist identity and distinctive features.
++- A reference labeled SCENE defines composition, action, pose and environment. If both references are present, put the CHARACTER into the SCENE; do not replace their identity with the person in the scene photo.
++- Redraw the face, body, hair, clothes, objects and background consistently in the selected style. Identity fidelity must not retain photographic textures.
++- Construct designed silhouettes, facial shapes, contours, materials and shading; changing the colors or placing a filter on a photograph is insufficient.
++- Follow the user's subject, environment and reference composition. Use a single full-frame illustration without photo panels, titles, labels or watermarks.
++- Return the actual generated image, not SVG, HTML, code or a written description.`;
++}
++
++interface ImageResponse {
++  promptFeedback?: { blockReason?: string };
++  candidates?: Array<{
++    finishReason?: string;
++    content?: { parts?: Array<{
++      thought?: boolean;
++      inlineData?: { mimeType?: string; data?: string };
++      text?: string;
++    }> };
++  }>;
++}
++
++export function extractGeneratedImage(response: ImageResponse): string {
++  const blockedReasons = new Set([
++    'SAFETY', 'IMAGE_SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT',
++    'IMAGE_PROHIBITED_CONTENT', 'SPII', 'RECITATION', 'IMAGE_RECITATION',
++  ]);
++  const promptBlock = response.promptFeedback?.blockReason;
++  if (promptBlock && promptBlock !== 'BLOCK_REASON_UNSPECIFIED') {
++    throw new ImageGenerationError('IMAGE_GENERATION_BLOCKED', 'El proveedor no ha podido generar esta imagen con la referencia o petición actual. Prueba otra foto o ajusta la descripción.', 422);
++  }
++  for (const candidate of response.candidates ?? []) {
++    if (candidate.finishReason && blockedReasons.has(candidate.finishReason)) continue;
++    if (candidate.finishReason === 'IMAGE_OTHER') continue;
++    for (const part of candidate.content?.parts ?? []) {
++      if (part.thought) continue;
++      const mimeType = part.inlineData?.mimeType?.toLowerCase();
++      const data = part.inlineData?.data;
++      if (mimeType && /^image\/(?:png|jpeg|webp)$/.test(mimeType) && data && /^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
++        return `data:${mimeType};base64,${data}`;
++      }
++    }
++  }
++  if (response.candidates?.some((candidate) => candidate.finishReason && blockedReasons.has(candidate.finishReason))) {
++    throw new ImageGenerationError('IMAGE_GENERATION_BLOCKED', 'El proveedor no ha podido generar esta imagen con la referencia o petición actual. Prueba otra foto o ajusta la descripción.', 422);
++  }
++  throw new ImageGenerationError('IMAGE_NOT_GENERATED', 'El modelo no devolvió ninguna imagen. Revisa que el modelo configurado admita generación de imágenes e inténtalo de nuevo.', 502);
++}
++
++interface ImageClient {
++  models: {
++    generateContent(parameters: GenerateContentParameters): Promise<GenerateContentResponse>;
++  };
++}
++
++export async function generateRasterImage(
++  ai: ImageClient,
++  options: { parts: Part[]; aspectRatio?: '9:16' | '1:1' | '16:9' }
++): Promise<string> {
++  if (options.aspectRatio !== undefined && !['9:16', '1:1', '16:9'].includes(options.aspectRatio)) {
++    throw new ImageGenerationError('INVALID_ASPECT_RATIO', 'El formato de imagen no es válido.');
++  }
++  const response = await ai.models.generateContent({
++    model: process.env.GEMINI_IMAGE_MODEL?.trim() || DEFAULT_IMAGE_MODEL,
++    contents: { parts: options.parts },
++    config: {
++      responseModalities: ['TEXT', 'IMAGE'],
++      ...(options.aspectRatio ? { imageConfig: { aspectRatio: options.aspectRatio } } : {}),
++    },
++  });
++  return extractGeneratedImage(response);
++}
+--- /dev/null
++++ b/tests/image-client.test.mjs
+@@ -0,0 +1,157 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {
++  generateSceneWithAI,
++  stylizePhotoToCharacter,
++} from '../src/utils/imageStylizer.ts';
++
++const PNG =
++  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLuoAAAAASUVORK5CYII=';
++
++function jsonResponse(body, status = 200) {
++  return new Response(JSON.stringify(body), {
++    status,
++    headers: { 'Content-Type': 'application/json' },
++  });
++}
++
++test('portrait requests image generation with the photo, style, settings and selected traits', async (t) => {
++  const options = {
++    styleId: 'manga-mono',
++    likenessLevel: 82,
++    detailLevel: 64,
++    preservedTraits: ['Rasgos faciales', 'Vestuario'],
++  };
++  let requests = 0;
++  t.mock.method(globalThis, 'fetch', async (url, init) => {
++    requests += 1;
++    assert.equal(url, '/api/stylize-photo');
++    assert.equal(init.method, 'POST');
++    const body = JSON.parse(init.body);
++    assert.equal(body.photoUrl, PNG);
++    for (const [key, value] of Object.entries(options)) {
++      assert.deepEqual(body[key], value);
++    }
++    return jsonResponse({ imageUrl: PNG });
++  });
++
++  assert.equal(await stylizePhotoToCharacter(PNG, true, options), PNG);
++  assert.equal(requests, 1);
++});
++
++test('the example portrait also uses the image service', async (t) => {
++  let requests = 0;
++  t.mock.method(globalThis, 'fetch', async () => {
++    requests += 1;
++    return jsonResponse({ imageUrl: PNG });
++  });
++  assert.equal(
++    await stylizePhotoToCharacter(PNG, false, { styleId: 'anime-cine' }),
++    PNG
++  );
++  assert.equal(requests, 1);
++});
++
++test('portrait service errors remain errors instead of becoming sample artwork', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () =>
++    jsonResponse({ error: 'Falta configurar la clave de API.' }, 503)
++  );
++  await assert.rejects(
++    stylizePhotoToCharacter(PNG, true, { styleId: 'anime-cine' }),
++    /clave de API/
++  );
++});
++
++test('portrait rejects a successful response without a raster image', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () =>
++    jsonResponse({ svg: '<svg xmlns="http://www.w3.org/2000/svg" />' })
++  );
++  await assert.rejects(
++    stylizePhotoToCharacter(PNG, true, { styleId: 'comic-tinta' })
++  );
++});
++
++test('portrait rejects SVG returned in the raster image field', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () =>
++    jsonResponse({ imageUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })
++  );
++  await assert.rejects(
++    stylizePhotoToCharacter(PNG, true, { styleId: 'comic-tinta' })
++  );
++});
++
++test('scene request preserves both visual references and returns the generated raster', async (t) => {
++  const params = {
++    styleId: 'watercolor',
++    styleName: 'Acuarela ilustrativa',
++    character: {
++      name: 'Luz',
++      avatarUrl: PNG,
++      visualDescription: 'Cabello corto oscuro y gafas redondas.',
++    },
++    sceneReferenceUrl: PNG,
++    subject: 'Caminando por un bosque',
++    environment: 'Bosque al amanecer',
++    aspectRatio: '16:9',
++  };
++  t.mock.method(globalThis, 'fetch', async (url, init) => {
++    assert.equal(url, '/api/generate-scene');
++    const body = JSON.parse(init.body);
++    assert.deepEqual(body.character, params.character);
++    assert.equal(body.sceneReferenceUrl, params.sceneReferenceUrl);
++    assert.equal(body.styleId, params.styleId);
++    assert.equal(body.aspectRatio, params.aspectRatio);
++    assert.equal(body.subject, params.subject);
++    assert.equal(body.environment, params.environment);
++    return jsonResponse({
++      imageUrl: PNG,
++      title: 'Paseo en acuarela',
++      sceneSummary: 'Luz camina entre árboles al amanecer.',
++    });
++  });
++  assert.deepEqual(await generateSceneWithAI(params), {
++    imageUrl: PNG,
++    title: 'Paseo en acuarela',
++    sceneSummary: 'Luz camina entre árboles al amanecer.',
++  });
++});
++
++test('scene service failure does not fabricate a successful creation', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () =>
++    jsonResponse({ error: 'El servicio no devolvió ninguna imagen.' }, 502)
++  );
++  await assert.rejects(
++    generateSceneWithAI({
++      styleId: 'anime',
++      styleName: 'Anime',
++      subject: 'Caminando',
++      environment: 'Ciudad',
++      aspectRatio: '9:16',
++    }),
++    /ninguna imagen/
++  );
++});
++
++test('scene rejects legacy SVG responses', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () =>
++    jsonResponse({ title: 'Ejemplo', svg: '<svg />', width: 900, height: 900 })
++  );
++  await assert.rejects(
++    generateSceneWithAI({
++      styleId: 'flat',
++      styleName: 'Comedia TV',
++      subject: 'Saltando',
++      environment: 'Parque',
++      aspectRatio: '1:1',
++    })
++  );
++});
++
++test('network failures remain visible to the caller', async (t) => {
++  t.mock.method(globalThis, 'fetch', async () => {
++    throw new TypeError('Network unavailable');
++  });
++  await assert.rejects(
++    stylizePhotoToCharacter(PNG, true, { styleId: 'anime-cine' })
++  );
++});
+--- /dev/null
++++ b/tests/image-generation.test.mjs
+@@ -0,0 +1,204 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {
++  DEFAULT_IMAGE_MODEL,
++  ImageGenerationError,
++  buildPortraitPrompt,
++  buildScenePrompt,
++  extractGeneratedImage,
++  generateRasterImage,
++} from '../server/imageGeneration.ts';
++
++const PNG_DATA =
++  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLuoAAAAASUVORK5CYII=';
++const PNG = `data:image/png;base64,${PNG_DATA}`;
++
++function imageResponse(parts = [{ inlineData: { mimeType: 'image/png', data: PNG_DATA } }]) {
++  return { candidates: [{ finishReason: 'STOP', content: { parts } }] };
++}
++
++test('all ten portrait styles request their own drawing language', () => {
++  const styles = {
++    'anime-cine': /Cinematic hand-drawn anime/,
++    'comic-tinta': /Western ink comic/,
++    '3d-estilizado': /Stylized 3D/,
++    'acuarela-oscura': /Hand-painted watercolor/,
++    'cyberpunk-neon': /Drawn cyberpunk animation/,
++    'arte-conceptual': /Painterly digital concept/,
++    'aventura-cel': /Western adventure animation/,
++    'accion-lineas': /Dynamic action anime/,
++    'manga-mono': /Black-and-white manga/,
++    'comedia-tv': /Flat-color TV comedy cartoon/,
++  };
++  const prompts = new Set();
++  for (const [styleId, expectedMedium] of Object.entries(styles)) {
++    const prompt = buildPortraitPrompt({ styleId });
++    assert.match(prompt, expectedMedium, styleId);
++    prompts.add(prompt);
++  }
++  assert.equal(prompts.size, Object.keys(styles).length);
++});
++
++test('maximum likeness still instructs a redraw and requested traits reach the prompt', () => {
++  const prompt = buildPortraitPrompt({
++    styleId: 'manga-mono',
++    likenessLevel: 100,
++    detailLevel: 70,
++    preservedTraits: ['Rasgos faciales', 'Pose y encuadre', 'Expresión', 'Vestuario'],
++  });
++  assert.match(prompt, /100\/100/);
++  assert.match(prompt, /complete redraw/);
++  assert.match(prompt, /70\/100/);
++  assert.match(prompt, /viewing angle, framing/);
++  assert.match(prompt, /expression and emotion/);
++  assert.match(prompt, /clothing, accessories/);
++});
++
++test('invalid styles and controls are rejected before contacting the provider', () => {
++  const cases = [
++    { styleId: 'unknown' },
++    { styleId: 'toString' },
++    { styleId: 'anime-cine', likenessLevel: 101 },
++    { styleId: 'anime-cine', detailLevel: -1 },
++    { styleId: 'anime-cine', likenessLevel: Number.NaN },
++    { styleId: 'anime-cine', detailLevel: '75' },
++    { styleId: 'anime-cine', preservedTraits: 'Vestuario' },
++    { styleId: 'anime-cine', preservedTraits: ['Unknown trait'] },
++  ];
++  for (const options of cases) {
++    assert.throws(() => buildPortraitPrompt(options), ImageGenerationError);
++  }
++});
++
++test('scene prompt distinguishes the character identity from the scene reference', () => {
++  const prompt = buildScenePrompt({
++    styleId: 'watercolor',
++    subject: 'Caminando por el bosque',
++    environment: 'Un claro al amanecer',
++    character: { name: 'Luz', visualDescription: 'Cabello corto oscuro y gafas redondas.' },
++  });
++  assert.match(prompt, /Hand-painted watercolor/);
++  assert.match(prompt, /Caminando por el bosque/);
++  assert.match(prompt, /Un claro al amanecer/);
++  assert.match(prompt, /Cabello corto oscuro y gafas redondas/);
++  assert.match(prompt, /CHARACTER defines the protagonist identity/);
++  assert.match(prompt, /SCENE defines composition/);
++});
++
++test('image extraction skips text and intermediate thought images', () => {
++  const response = imageResponse([
++    { text: 'Image generation response.' },
++    { thought: true, inlineData: { mimeType: 'image/png', data: 'aW50ZXJtZWRpYXRl' } },
++    { inlineData: { mimeType: 'image/png', data: PNG_DATA } },
++  ]);
++  assert.equal(extractGeneratedImage(response), PNG);
++});
++
++test('text-only, thought-only, absent or unsupported-image responses are errors', () => {
++  const cases = [
++    {},
++    { candidates: [] },
++    imageResponse([{ text: 'Here is an SVG: <svg />' }]),
++    imageResponse([{ thought: true, inlineData: { mimeType: 'image/png', data: PNG_DATA } }]),
++    imageResponse([{ inlineData: { mimeType: 'image/svg+xml', data: 'PHN2Zy8+' } }]),
++    imageResponse([{ inlineData: { mimeType: 'image/png', data: '' } }]),
++  ];
++  for (const response of cases) {
++    assert.throws(
++      () => extractGeneratedImage(response),
++      (error) => error.code === 'IMAGE_NOT_GENERATED' && error.status === 502
++    );
++  }
++});
++
++test('provider blocks stay explicit and cannot become a successful result', () => {
++  const cases = [
++    { promptFeedback: { blockReason: 'SAFETY' } },
++    { candidates: [{ finishReason: 'IMAGE_SAFETY', content: imageResponse().candidates[0].content }] },
++    { candidates: [{ finishReason: 'IMAGE_PROHIBITED_CONTENT', content: imageResponse().candidates[0].content }] },
++    { candidates: [{ finishReason: 'IMAGE_RECITATION', content: imageResponse().candidates[0].content }] },
++  ];
++  for (const response of cases) {
++    assert.throws(
++      () => extractGeneratedImage(response),
++      (error) => error.code === 'IMAGE_GENERATION_BLOCKED' && error.status === 422
++    );
++  }
++});
++
++test('generation sends image modalities, both references and the requested aspect ratio', async (t) => {
++  const previous = process.env.GEMINI_IMAGE_MODEL;
++  process.env.GEMINI_IMAGE_MODEL = '  configured-image-model  ';
++  t.after(() => {
++    if (previous === undefined) delete process.env.GEMINI_IMAGE_MODEL;
++    else process.env.GEMINI_IMAGE_MODEL = previous;
++  });
++  const parts = [
++    { text: 'CHARACTER reference:' },
++    { inlineData: { mimeType: 'image/png', data: PNG_DATA } },
++    { text: 'SCENE reference:' },
++    { inlineData: { mimeType: 'image/png', data: PNG_DATA } },
++    { text: 'Draw this scene in watercolor.' },
++  ];
++  let requests = 0;
++  const ai = {
++    models: {
++      async generateContent(request) {
++        requests += 1;
++        assert.equal(request.model, 'configured-image-model');
++        assert.deepEqual(request.contents.parts, parts);
++        assert.ok(request.config.responseModalities.includes('IMAGE'));
++        assert.equal(request.config.imageConfig.aspectRatio, '16:9');
++        assert.equal(request.config.responseMimeType, undefined);
++        assert.equal(request.config.responseSchema, undefined);
++        return imageResponse();
++      },
++    },
++  };
++  assert.equal(await generateRasterImage(ai, { parts, aspectRatio: '16:9' }), PNG);
++  assert.equal(requests, 1);
++});
++
++test('portrait generation leaves the input framing to the image model', async (t) => {
++  const previous = process.env.GEMINI_IMAGE_MODEL;
++  delete process.env.GEMINI_IMAGE_MODEL;
++  t.after(() => {
++    if (previous === undefined) delete process.env.GEMINI_IMAGE_MODEL;
++    else process.env.GEMINI_IMAGE_MODEL = previous;
++  });
++  const ai = {
++    models: {
++      async generateContent(request) {
++        assert.equal(request.model, DEFAULT_IMAGE_MODEL);
++        assert.equal(request.config.imageConfig, undefined);
++        return imageResponse();
++      },
++    },
++  };
++  assert.equal(await generateRasterImage(ai, { parts: [{ text: 'Draw a portrait.' }] }), PNG);
++});
++
++test('invalid aspect ratio fails before any provider request', async () => {
++  let calls = 0;
++  const ai = { models: { async generateContent() { calls += 1; return imageResponse(); } } };
++  await assert.rejects(
++    generateRasterImage(ai, { parts: [], aspectRatio: 'bad-ratio' }),
++    (error) => error.code === 'INVALID_ASPECT_RATIO'
++  );
++  assert.equal(calls, 0);
++});
++
++test('provider request errors propagate without an automatic retry or substitute image', async () => {
++  let calls = 0;
++  const failure = new Error('Provider request rejected');
++  const ai = {
++    models: {
++      async generateContent() {
++        calls += 1;
++        throw failure;
++      },
++    },
++  };
++  await assert.rejects(generateRasterImage(ai, { parts: [] }), (error) => error === failure);
++  assert.equal(calls, 1);
++});

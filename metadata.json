@@ -1,0 +1,6 @@
+{
+  "name": "TRAZUMI",
+  "description": "Tu foto, tus ideas, un universo ilustrado. Convierte retratos en personajes reutilizables y crea escenas ilustradas.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
